@@ -79,6 +79,7 @@ guild-exchange-sell-first = Sell your shares in this company before shorting it.
 guild-exchange-bad-order = That order doesn't make sense.
 guild-exchange-too-many-orders = You have too many open orders.
 guild-exchange-closed = The exchange is closed.
+guild-exchange-account-changed = Your account changed. Check it and try again.
 guild-exchange-deposited = Deposited {$amount} spesos.
 
 ## What an order did, shown to the trader.
@@ -99,6 +100,7 @@ guild-exchange-log-sold = {$trader} sold {$shares} {$ticker} for ₷{$money}
 guild-exchange-log-shorted = {$trader} shorted {$shares} {$ticker} at ₷{$price}
 guild-exchange-log-covered = {$trader} covered {$shares} {$ticker} at ₷{$price}
 guild-exchange-log-margin-call = MARGIN CALL at {$time}: {$trader} covered {$shares} {$ticker} at ₷{$price}
+guild-exchange-log-limit-cancelled = {$trader}'s limit order for {$shares} {$ticker} was cancelled: {$reason}
 
 ## Round end.
 

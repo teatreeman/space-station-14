@@ -31,8 +31,8 @@ public sealed partial class GuildExchangeWindow : FancyWindow
     private static readonly Color Hot = Color.FromHex("#2a2412");
 
     public event Action<string>? OnSelectCompany;
-    public event Action<string, ExchangeOrderSide, ExchangeOrderType, int, float>? OnOrder;
-    public event Action<int>? OnCancelOrder;
+    public event Action<string, ExchangeOrderSide, ExchangeOrderType, int, float, int>? OnOrder;
+    public event Action<int, int>? OnCancelOrder;
     public event Action<ExchangeAccountKind>? OnSelectAccount;
     public event Action<bool>? OnFullBudget;
     public event Action? OnWithdraw;
@@ -455,7 +455,8 @@ public sealed partial class GuildExchangeWindow : FancyWindow
             label.StyleClasses.Add("monospace");
             var cancel = new Button { Name = $"Cancel{order.Id}", Text = Loc.GetString("guild-exchange-window-cancel") };
             var id = order.Id;
-            cancel.OnPressed += _ => OnCancelOrder?.Invoke(id);
+            var accountId = _account.AccountId;
+            cancel.OnPressed += _ => OnCancelOrder?.Invoke(id, accountId);
             row.AddChild(label);
             row.AddChild(cancel);
             Orders.AddChild(row);
@@ -556,7 +557,8 @@ public sealed partial class GuildExchangeWindow : FancyWindow
             return;
         }
 
-        OnOrder?.Invoke(_selected, _side, _type, shares, _type == ExchangeOrderType.Limit ? LimitPrice() : 0f);
+        OnOrder?.Invoke(_selected, _side, _type, shares, _type == ExchangeOrderType.Limit ? LimitPrice() : 0f,
+            _account?.AccountId ?? 0);
     }
 
     /// <summary>

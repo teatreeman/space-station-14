@@ -5,6 +5,7 @@ using Content.Server.GameTicking;
 using Content.Server.Power.EntitySystems;
 using Content.Server.Stack;
 using Content.Server.Station.Systems;
+using Content.Shared._Starlight.Access;
 using Content.Shared._Starlight.Cargo.Exchange;
 using Content.Shared.Access.Components;
 using Content.Shared.Access.Systems;
@@ -17,6 +18,7 @@ using Content.Shared.Popups;
 using Content.Shared.Stacks;
 using Robust.Server.GameObjects;
 using Robust.Shared.Prototypes;
+using Robust.Shared.Utility;
 
 namespace Content.Server._Starlight.Cargo.Exchange;
 
@@ -38,6 +40,12 @@ public sealed partial class GuildExchangeSystem
     /// Accounts by owner: an ID card for personal accounts, the station for cargo's.
     /// </summary>
     private readonly Dictionary<EntityUid, ExchangeAccount> _accounts = new();
+
+    /// <summary>
+    /// The last account id handed out. Never reset, so ids are never reused.
+    /// </summary>
+    private int _lastAccountId;
+
     private readonly Dictionary<EntityUid, ExchangeAccountKind> _selected = new();
     private readonly Dictionary<EntityUid, string> _watching = new();
     private readonly Dictionary<(EntityUid, Type), TimeSpan> _nextMessage = new();
@@ -146,7 +154,8 @@ public sealed partial class GuildExchangeSystem
     [SubscribeLocalEvent]
     private void OnSelectCompany(Entity<GuildExchangeComponent> ent, ref GuildExchangeSelectCompanyMessage args)
     {
-        if (_market is not { } market || !market.Companies.ContainsKey(args.Company))
+        // A modified client can send no company at all.
+        if (args.Company == null || _market is not { } market || !market.Companies.ContainsKey(args.Company))
             return;
 
         _watching[args.Actor] = args.Company;
@@ -164,10 +173,12 @@ public sealed partial class GuildExchangeSystem
         if (Throttled(ent, args.Actor, args.GetType(), answerLater: false))
             return;
 
-        var kind = _selected.GetValueOrDefault(args.Actor, ExchangeAccountKind.Personal);
+        var kind = SelectedKind(args.Actor, CanTradeCargo(ent, args.Actor));
+        var shown = (AccountFor(ent, args.Actor, kind, out _)?.Id ?? 0) == args.AccountId;
         string? confirmation = null;
-        var notice = args.Type switch
+        var notice = !shown ? Loc.GetString("guild-exchange-account-changed") : args.Type switch
         {
+            _ when args.Company == null => Loc.GetString("guild-exchange-bad-order"),
             ExchangeOrderType.Market => TryOrder(ent, args.Actor, kind, args.Side, args.Company, args.Shares, out confirmation),
             ExchangeOrderType.Limit when args.Side is ExchangeOrderSide.Buy or ExchangeOrderSide.Sell =>
                 TryPlaceLimit(ent, args.Actor, kind, args.Company, args.Side == ExchangeOrderSide.Buy, args.Shares, args.Limit,
@@ -175,8 +186,13 @@ public sealed partial class GuildExchangeSystem
             _ => Loc.GetString("guild-exchange-bad-order"),
         };
 
+        // Charts only change on a tick, and the trader's own account goes out below.
         if (notice == null)
-            RefreshAll();
+        {
+            RefreshState();
+            if (kind == ExchangeAccountKind.Cargo && GetCargoAccount(ent, out _) is { } cargo)
+                RefreshCargoViewers(cargo, args.Actor);
+        }
 
         SendAccount(ent, args.Actor, notice, confirmation);
     }
@@ -184,9 +200,20 @@ public sealed partial class GuildExchangeSystem
     [SubscribeLocalEvent]
     private void OnCancelOrder(Entity<GuildExchangeComponent> ent, ref GuildExchangeCancelOrderMessage args)
     {
-        var kind = _selected.GetValueOrDefault(args.Actor, ExchangeAccountKind.Personal);
-        if (AccountFor(ent, args.Actor, kind, out _) is not { } account || !ExchangeLedger.CancelLimit(account, args.Id))
+        var kind = SelectedKind(args.Actor, CanTradeCargo(ent, args.Actor));
+        var account = AccountFor(ent, args.Actor, kind, out _);
+        if ((account?.Id ?? 0) != args.AccountId)
+        {
+            // Order ids repeat between accounts, so a cancel meant for another one must not go through.
+            SendAccount(ent, args.Actor, Loc.GetString("guild-exchange-account-changed"));
             return;
+        }
+
+        if (account == null || !ExchangeLedger.CancelLimit(account, args.Id))
+            return;
+
+        if (account.Cargo)
+            LogCargoAction(ent, args.Actor);
 
         _adminLog.Add(LogType.Action, LogImpact.Low,
             $"{ToPrettyString(args.Actor):user} cancelled limit order {args.Id} on the {AccountKind(account)} exchange account at {ToPrettyString(ent):machine}");
@@ -252,16 +279,17 @@ public sealed partial class GuildExchangeSystem
     }
 
     /// <summary>
-    /// Sends the account to everyone looking at this cargo account, on any terminal.
+    /// Sends the account to everyone looking at this cargo account, on any terminal, except <paramref name="skip"/>.
     /// </summary>
-    private void RefreshCargoViewers(ExchangeAccount cargo)
+    private void RefreshCargoViewers(ExchangeAccount cargo, EntityUid? skip = null)
     {
         var query = EntityQueryEnumerator<GuildExchangeComponent>();
         while (query.MoveNext(out var uid, out var comp))
         {
             foreach (var actor in _ui.GetActors(uid, GuildExchangeUiKey.Key))
             {
-                if (_selected.GetValueOrDefault(actor) == ExchangeAccountKind.Cargo && GetCargoAccount(uid, out _) == cargo)
+                if (actor != skip && _selected.GetValueOrDefault(actor) == ExchangeAccountKind.Cargo
+                    && GetCargoAccount(uid, out _) == cargo)
                     SendAccount((uid, comp), actor, null);
             }
         }
@@ -318,7 +346,7 @@ public sealed partial class GuildExchangeSystem
         owner = id;
         if (!_accounts.TryGetValue(id, out var account))
         {
-            account = new ExchangeAccount(false, id.Comp.FullName ?? Name(user));
+            account = new ExchangeAccount(false, id.Comp.FullName ?? Name(user)) { Id = ++_lastAccountId };
             _accounts[id] = account;
         }
 
@@ -337,7 +365,11 @@ public sealed partial class GuildExchangeSystem
         station = owner;
         if (!_accounts.TryGetValue(owner, out var account))
         {
-            account = new ExchangeAccount(true, Name(owner)) { CargoAccount = Comp<GuildExchangeComponent>(machine).Account };
+            account = new ExchangeAccount(true, Name(owner))
+            {
+                Id = ++_lastAccountId,
+                CargoAccount = Comp<GuildExchangeComponent>(machine).Account,
+            };
             _accounts[owner] = account;
         }
 
@@ -350,7 +382,67 @@ public sealed partial class GuildExchangeSystem
         if (kind == ExchangeAccountKind.Personal)
             return GetPersonalAccount(actor, out owner);
 
-        return _access.IsAllowed(actor, ent) ? GetCargoAccount(ent, out owner) : null;
+        return CanUseCargo(ent, actor) ? GetCargoAccount(ent, out owner) : null;
+    }
+
+    /// <summary>
+    /// Whether the actor has cargo access at this terminal, without writing to its access log.
+    /// </summary>
+    private bool CanUseCargo(Entity<GuildExchangeComponent> ent, EntityUid actor)
+    {
+        if (!TryComp<AccessReaderComponent>(ent, out var reader) || !reader.Enabled)
+            return true;
+
+        var read = new AccessReadEvent();
+        RaiseLocalEvent(actor, ref read);
+        if (read.Denied)
+            return false;
+
+        var items = _access.FindPotentialAccessItems(actor);
+        _access.FindStationRecordKeys(actor, out var keys, items);
+        return _access.IsAllowed(_access.FindAccessTags(actor, items), keys, ent, reader);
+    }
+
+    /// <summary>
+    /// Puts a cargo order or cancel that went through in the terminal's access log.
+    /// </summary>
+    private void LogCargoAction(Entity<GuildExchangeComponent> ent, EntityUid actor)
+        // IsAllowed writes the entry, and skips anyone tagged to stay out of access logs.
+        => _access.IsAllowed(actor, ent);
+
+    private bool CanTradeCargo(Entity<GuildExchangeComponent> ent, EntityUid actor)
+        => CanUseCargo(ent, actor) && GetCargoAccount(ent, out _) != null;
+
+    /// <summary>
+    /// The account the actor trades with. A cargo pick falls back to personal once they can't trade cargo's any more.
+    /// </summary>
+    private ExchangeAccountKind SelectedKind(EntityUid actor, bool canTradeCargo)
+    {
+        if (_selected.GetValueOrDefault(actor) != ExchangeAccountKind.Cargo)
+            return ExchangeAccountKind.Personal;
+        if (canTradeCargo)
+            return ExchangeAccountKind.Cargo;
+
+        _selected.Remove(actor);
+        return ExchangeAccountKind.Personal;
+    }
+
+    /// <summary>
+    /// Whether the actor's whole-budget unlock still holds, as their market orders check it.
+    /// </summary>
+    private bool HasWholeBudget(EntityUid station, ExchangeAccount cargo, EntityUid actor)
+    {
+        if (cargo.FullBudgetBy != actor)
+            return false;
+
+        var query = EntityQueryEnumerator<GuildExchangeComponent>();
+        while (query.MoveNext(out var uid, out var comp))
+        {
+            if (_station.GetOwningStation(uid) == station && HasFullBudgetAccess((uid, comp), actor))
+                return true;
+        }
+
+        return false;
     }
 
     /// <summary>
@@ -386,6 +478,8 @@ public sealed partial class GuildExchangeSystem
         account.NextTrade = _timing.CurTime + _settings.TradeCooldown;
         var ticker = market.Companies[companyId].Proto.Ticker;
         LogTrade(ent, actor, account, side, ticker, result, fullBudget ? "whole budget unlocked" : null);
+        if (account.Cargo)
+            LogCargoAction(ent, actor);
 
         // Shorts and covers move margin and collateral, not the trade's value, so say what the wallet did.
         var change = wallet.Balance - before;
@@ -419,6 +513,8 @@ public sealed partial class GuildExchangeSystem
         var ticker = market.Companies[companyId].Proto.Ticker;
         _adminLog.Add(LogType.Action, LogImpact.Low,
             $"{ToPrettyString(actor):user} placed a limit order to {(buy ? "buy" : "sell")} {shares} {ticker} at {limit:0.00} on the {AccountKind(account)} account at {ToPrettyString(ent):machine}");
+        if (account.Cargo)
+            LogCargoAction(ent, actor);
         confirmation = Loc.GetString(buy ? "guild-exchange-notice-limit-buy" : "guild-exchange-notice-limit-sell",
             ("shares", shares), ("ticker", ticker), ("limit", limit.ToString("0.00")));
         return null;
@@ -428,7 +524,7 @@ public sealed partial class GuildExchangeSystem
         out bool fullBudget)
     {
         fullBudget = false;
-        if (kind == ExchangeAccountKind.Cargo && !_access.IsAllowed(actor, ent))
+        if (kind == ExchangeAccountKind.Cargo && !CanUseCargo(ent, actor))
         {
             owner = default;
             return Loc.GetString("guild-exchange-no-access");
@@ -516,7 +612,9 @@ public sealed partial class GuildExchangeSystem
             }
 
             foreach (var (order, result) in ExchangeLedger.FillLimits(market, account, wallet,
-                () => account.Cargo ? ExchangeLedger.CapLeft(account, wallet.Balance, _settings.CargoCap) : null))
+                order => account.Cargo && !HasWholeBudget(owner, account, order.PlacedBy)
+                    ? ExchangeLedger.CapLeft(account, wallet.Balance, _settings.CargoCap)
+                    : null))
             {
                 var ticker = market.Companies[order.Company].Proto.Ticker;
                 if (result.Ok)
@@ -526,6 +624,8 @@ public sealed partial class GuildExchangeSystem
                 }
                 else
                 {
+                    AddTradeLog(Loc.GetString("guild-exchange-log-limit-cancelled", ("trader", TraderName(account)),
+                        ("shares", order.Shares), ("ticker", ticker), ("reason", Loc.GetString(result.Error!))));
                     _adminLog.Add(LogType.Action, LogImpact.Low,
                         $"Limit order {order.Id} for {order.Shares} {ticker} on {account.Holder}'s exchange account was cancelled: {result.Error}");
                 }
@@ -567,8 +667,8 @@ public sealed partial class GuildExchangeSystem
     private void SendAccount(Entity<GuildExchangeComponent> ent, EntityUid actor, string? notice, string? confirmation = null)
     {
         EntityUid station = default;
-        var cargo = _access.IsAllowed(actor, ent) ? GetCargoAccount(ent, out station) : null;
-        var kind = cargo == null ? ExchangeAccountKind.Personal : _selected.GetValueOrDefault(actor, ExchangeAccountKind.Personal);
+        var cargo = CanUseCargo(ent, actor) ? GetCargoAccount(ent, out station) : null;
+        var kind = SelectedKind(actor, cargo != null);
         var personal = GetPersonalAccount(actor, out _);
         var fullBudget = cargo != null && cargo.FullBudgetBy == actor;
         var message = new GuildExchangeAccountMessage
@@ -590,6 +690,8 @@ public sealed partial class GuildExchangeSystem
             message.Cash = _cargo.GetBalanceFromAccount(station, cargo.CargoAccount);
             message.CapLeft = fullBudget ? null : ExchangeLedger.CapLeft(cargo, message.Cash, _settings.CargoCap);
         }
+
+        message.AccountId = account?.Id ?? 0;
 
         if (account != null && _market is { } market)
         {
@@ -623,14 +725,18 @@ public sealed partial class GuildExchangeSystem
             ExchangeLedger.Settle(market, account, WalletOf(owner, account));
             if (account.Cargo && account.Traded)
             {
-                _closingLines.Add(Loc.GetString("guild-exchange-round-end-cargo", ("station", account.Holder),
+                _closingLines.Add(Loc.GetString("guild-exchange-round-end-cargo", ("station", FormattedMessage.EscapeText(account.Holder)),
                     ("profit", account.Realised)));
             }
         }
 
+        // Agent IDs carry any name, and the summary is markup.
         var best = _accounts.Values.Where(a => !a.Cargo && a.Traded).MaxBy(a => a.Realised);
-        if (best != null)
-            _closingLines.Add(Loc.GetString("guild-exchange-round-end-best", ("name", best.Holder), ("profit", best.Realised)));
+        if (best is { Realised: > 0 })
+        {
+            _closingLines.Add(Loc.GetString("guild-exchange-round-end-best", ("name", FormattedMessage.EscapeText(best.Holder)),
+                ("profit", best.Realised)));
+        }
 
         // The bell has rung; nothing trades until the next round.
         _market = null;

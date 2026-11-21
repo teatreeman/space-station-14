@@ -415,6 +415,7 @@ public sealed class ExchangeMarket
     /// </summary>
     private (float Now, float Later) SplitHeadline(float shock)
     {
+        shock = Math.Clamp(shock, -Settings.NewsMaxShock, Settings.NewsMaxShock);
         var real = _random.NextFloat() < Settings.NewsFadeChance ? -0.5f * shock : shock;
         var now = real * Settings.NewsPricedIn;
         return (now, real - now);

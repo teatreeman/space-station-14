@@ -19,9 +19,9 @@ public sealed class GuildExchangeBoundUserInterface(EntityUid owner, Enum uiKey)
 
         _window = this.CreateWindow<GuildExchangeWindow>();
         _window.OnSelectCompany += company => SendMessage(new GuildExchangeSelectCompanyMessage(company));
-        _window.OnOrder += (company, side, type, shares, limit) =>
-            SendMessage(new GuildExchangeOrderMessage(company, side, type, shares, limit));
-        _window.OnCancelOrder += id => SendMessage(new GuildExchangeCancelOrderMessage(id));
+        _window.OnOrder += (company, side, type, shares, limit, accountId) =>
+            SendMessage(new GuildExchangeOrderMessage(company, side, type, shares, limit, accountId));
+        _window.OnCancelOrder += (id, accountId) => SendMessage(new GuildExchangeCancelOrderMessage(id, accountId));
         _window.OnSelectAccount += kind => SendMessage(new GuildExchangeSelectAccountMessage(kind));
         _window.OnWithdraw += () => SendMessage(new GuildExchangeWithdrawMessage());
         _window.OnFullBudget += enabled => SendMessage(new GuildExchangeFullBudgetMessage(enabled));

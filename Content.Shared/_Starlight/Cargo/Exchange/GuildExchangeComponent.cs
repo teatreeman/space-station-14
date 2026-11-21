@@ -200,6 +200,12 @@ public sealed class ExchangeOrderState(int id, string company, bool buy, int sha
 public sealed class GuildExchangeAccountMessage : BoundUserInterfaceMessage
 {
     public ExchangeAccountKind Kind;
+
+    /// <summary>
+    /// Which account this is, sent back with orders so the server can tell if it changed meanwhile. 0 for none.
+    /// </summary>
+    public int AccountId;
+
     public bool HasId;
     public bool CanTradeCargo;
 
@@ -263,20 +269,30 @@ public sealed class GuildExchangeSelectCompanyMessage(string company) : BoundUse
 /// A market order fills now; a limit order (buy or sell only) rests until the price reaches it.
 /// </summary>
 [Serializable, NetSerializable]
-public sealed class GuildExchangeOrderMessage(string company, ExchangeOrderSide side, ExchangeOrderType type, int shares, float limit)
-    : BoundUserInterfaceMessage
+public sealed class GuildExchangeOrderMessage(string company, ExchangeOrderSide side, ExchangeOrderType type, int shares, float limit,
+    int accountId) : BoundUserInterfaceMessage
 {
     public string Company = company;
     public ExchangeOrderSide Side = side;
     public ExchangeOrderType Type = type;
     public int Shares = shares;
     public float Limit = limit;
+
+    /// <summary>
+    /// The account the window showed when the order was sent.
+    /// </summary>
+    public int AccountId = accountId;
 }
 
 [Serializable, NetSerializable]
-public sealed class GuildExchangeCancelOrderMessage(int id) : BoundUserInterfaceMessage
+public sealed class GuildExchangeCancelOrderMessage(int id, int accountId) : BoundUserInterfaceMessage
 {
     public int Id = id;
+
+    /// <summary>
+    /// The account the window listed the order under. Order ids are only unique within an account.
+    /// </summary>
+    public int AccountId = accountId;
 }
 
 /// <summary>

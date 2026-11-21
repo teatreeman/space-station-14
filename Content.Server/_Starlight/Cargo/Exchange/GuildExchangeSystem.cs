@@ -286,13 +286,15 @@ public sealed partial class GuildExchangeSystem : EntitySystem
 
     private void RefreshAll()
     {
+        // The market looks the same from every terminal.
+        GuildExchangeBuiState? state = null;
         var query = EntityQueryEnumerator<GuildExchangeComponent>();
         while (query.MoveNext(out var uid, out var comp))
         {
             if (!_ui.IsUiOpen(uid, GuildExchangeUiKey.Key))
                 continue;
 
-            _ui.SetUiState(uid, GuildExchangeUiKey.Key, BuildState());
+            _ui.SetUiState(uid, GuildExchangeUiKey.Key, state ??= BuildState());
             foreach (var actor in _ui.GetActors(uid, GuildExchangeUiKey.Key).ToList())
             {
                 SendAccount((uid, comp), actor, null);
@@ -306,11 +308,12 @@ public sealed partial class GuildExchangeSystem : EntitySystem
     /// </summary>
     private void RefreshState()
     {
+        GuildExchangeBuiState? state = null;
         var query = EntityQueryEnumerator<GuildExchangeComponent>();
         while (query.MoveNext(out var uid, out _))
         {
             if (_ui.IsUiOpen(uid, GuildExchangeUiKey.Key))
-                _ui.SetUiState(uid, GuildExchangeUiKey.Key, BuildState());
+                _ui.SetUiState(uid, GuildExchangeUiKey.Key, state ??= BuildState());
         }
     }
 

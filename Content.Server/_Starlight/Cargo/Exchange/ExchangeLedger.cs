@@ -72,6 +72,11 @@ public sealed class ExchangeAccount(bool cargo, string holder)
     public string Holder = holder;
 
     /// <summary>
+    /// Unique within the round, so orders from a window can be checked against the account the server resolves now.
+    /// </summary>
+    public int Id;
+
+    /// <summary>
     /// The station account a cargo account trades through.
     /// </summary>
     public ProtoId<CargoAccountPrototype> CargoAccount = "Cargo";
@@ -227,7 +232,8 @@ public static class ExchangeLedger
     }
 
     /// <summary>
-    /// Buys borrowed shares back out of their collateral. If that falls short, the wallet makes up what it can.
+    /// Buys borrowed shares back out of their collateral. If that falls short, a personal wallet makes up what it can;
+    /// cargo's loss stops at the collateral, so a price jump can't take more of its budget than it put up.
     /// </summary>
     public static ExchangeTradeResult Cover(ExchangeMarket market, ExchangeAccount account, IExchangeWallet wallet,
         string companyId, int shares)
@@ -251,7 +257,7 @@ public static class ExchangeLedger
         var back = collateral - cost;
         if (back < 0)
         {
-            var taken = Math.Min(-back, Math.Max(0, wallet.Balance));
+            var taken = account.Cargo ? 0 : Math.Min(-back, Math.Max(0, wallet.Balance));
             account.WrittenOff += -back - taken;
             back = -taken;
         }
@@ -347,7 +353,7 @@ public static class ExchangeLedger
     /// Fills resting orders whose price has been reached. Each fills whole at the market or is cancelled if it can't.
     /// </summary>
     public static List<(ExchangeLimitOrder Order, ExchangeTradeResult Result)> FillLimits(ExchangeMarket market,
-        ExchangeAccount account, IExchangeWallet wallet, Func<long?> capLeft)
+        ExchangeAccount account, IExchangeWallet wallet, Func<ExchangeLimitOrder, long?> capLeft)
     {
         var done = new List<(ExchangeLimitOrder, ExchangeTradeResult)>();
         foreach (var order in account.Orders.ToList())
@@ -362,7 +368,7 @@ public static class ExchangeLedger
                 continue;
 
             var result = order.Buy
-                ? Buy(market, account, wallet, order.Company, order.Shares, capLeft())
+                ? Buy(market, account, wallet, order.Company, order.Shares, capLeft(order))
                 : Sell(market, account, wallet, order.Company, order.Shares);
             account.Orders.Remove(order);
             done.Add((order, result));

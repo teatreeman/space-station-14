@@ -372,6 +372,12 @@ public sealed partial class ExchangeSettingsPrototype : IPrototype
     public float NewsFadeChance = 0.3f;
 
     /// <summary>
+    /// Clamp on a headline's shock, so bad news can't wipe a company out.
+    /// </summary>
+    [DataField]
+    public float NewsMaxShock = 0.6f;
+
+    /// <summary>
     /// Share of company news that uses the general business lines instead of the company's own.
     /// </summary>
     [DataField]
